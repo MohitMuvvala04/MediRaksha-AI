@@ -1,12 +1,14 @@
 import json
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from app import config as app_config
-from app.database import normalize_database_url
+from app.database import build_postgres_connect_args, normalize_database_url
 from app.main import app, allowed_origins
 
 
@@ -66,6 +68,39 @@ class TestDeploymentReadinessConfig(unittest.TestCase):
         )
         with self.assertRaises(RuntimeError):
             normalize_database_url("")
+
+        with self.assertRaises(RuntimeError):
+            normalize_database_url("postgresql:///mediraksha")
+
+        with patch.dict(os.environ, {"RENDER": "true"}, clear=False):
+            with self.assertRaises(RuntimeError):
+                normalize_database_url("postgresql://u:p@127.0.0.1:5432/mediraksha")
+
+    def test_neon_pooled_connect_args_and_local_postgres_preservation(self):
+        neon_pooled = normalize_database_url(
+            "postgresql://user:pass@ep-cool-mode-12345-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+        )
+        self.assertEqual(
+            neon_pooled,
+            "postgresql+psycopg://user:pass@ep-cool-mode-12345-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+        )
+        self.assertEqual(
+            build_postgres_connect_args(neon_pooled),
+            {"prepare_threshold": None},
+        )
+
+        neon_no_ssl = "postgresql+psycopg://user:pass@ep-cool-mode-12345-pooler.us-east-2.aws.neon.tech/neondb"
+        self.assertEqual(
+            build_postgres_connect_args(neon_no_ssl),
+            {"sslmode": "require", "prepare_threshold": None},
+        )
+
+        local_url = normalize_database_url("postgresql://postgres:pass@localhost:5432/mediraksha")
+        self.assertEqual(
+            local_url,
+            "postgresql+psycopg://postgres:pass@localhost:5432/mediraksha",
+        )
+        self.assertEqual(build_postgres_connect_args(local_url), {})
 
     def test_data_dir_resolves_relative_to_config_and_contains_csv_files(self):
         expected_dir = Path(app_config.__file__).resolve().parent / "data"
