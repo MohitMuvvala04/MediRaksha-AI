@@ -1,0 +1,16 @@
+id,name,category,unit,lead_time_days
+MED001,Paracetamol,Analgesic,Tablets,5
+MED002,Amoxicillin,Antibiotic,Capsules,7
+MED003,Metformin,Antidiabetic,Tablets,6
+MED004,Amlodipine,Antihypertensive,Tablets,6
+MED005,ORS Sachets,Rehydration,Sachets,4
+MED006,Zinc Tablets,Supplement,Tablets,5
+MED007,Insulin,Antidiabetic,Vials,8
+MED008,Salbutamol Inhaler,Respiratory,Inhalers,7
+MED009,Iron-Folic Acid,Supplement,Tablets,5
+MED010,Azithromycin,Antibiotic,Tablets,7
+MED011,Ceftriaxone,Antibiotic,Injections,8
+MED012,Oxytocin,Emergency Medicine,Vials,8
+MED013,Anti-rabies Vaccine,Vaccine,Doses,10
+MED014,Atorvastatin,Cardiovascular,Tablets,6
+MED015,Cetirizine,Antihistamine,Tablets,5

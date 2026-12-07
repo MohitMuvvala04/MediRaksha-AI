@@ -1,0 +1,9 @@
+id,name,type,area,latitude,longitude,is_warehouse
+FAC001,Vijayawada District Hospital,District Hospital,Vijayawada,16.5193,80.6305,False
+FAC002,NTR District Drug Warehouse,District Warehouse,Vijayawada,16.5062,80.648,True
+FAC003,Urban Health Centre Patamata,Urban Health Centre,Patamata,16.499,80.668,False
+FAC004,PHC Ibrahimpatnam,Primary Health Centre,Ibrahimpatnam,16.581,80.521,False
+FAC005,CHC Gannavaram,Community Health Centre,Gannavaram,16.54,80.802,False
+FAC006,CHC Mylavaram,Community Health Centre,Mylavaram,16.781,80.642,False
+FAC007,PHC Kanchikacherla,Primary Health Centre,Kanchikacherla,16.616,80.398,False
+FAC008,CHC Nandigama,Community Health Centre,Nandigama,16.771,80.285,False
