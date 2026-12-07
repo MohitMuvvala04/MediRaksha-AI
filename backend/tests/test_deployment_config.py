@@ -3,8 +3,11 @@ import re
 import unittest
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 from app import config as app_config
 from app.database import normalize_database_url
+from app.main import app, allowed_origins
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -108,6 +111,68 @@ class TestDeploymentReadinessConfig(unittest.TestCase):
             "VITE_API_URL=https://your-render-backend.onrender.com",
             env_example.read_text(encoding="utf-8"),
         )
+
+
+class TestCorsConfiguration(unittest.TestCase):
+    VERCEL_ORIGIN = "https://frontend-kohl-five-18.vercel.app"
+
+    def setUp(self):
+        self.client = TestClient(app)
+
+    def test_allowed_origins_contains_vercel_without_wildcard(self):
+        self.assertIn(self.VERCEL_ORIGIN, allowed_origins)
+        self.assertNotIn("*", allowed_origins)
+
+    def test_options_preflight_succeeds_for_vercel_origin(self):
+        resp = self.client.options(
+            "/api/auth/login",
+            headers={
+                "Origin": self.VERCEL_ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization, Content-Type",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            resp.headers.get("access-control-allow-origin"),
+            self.VERCEL_ORIGIN,
+        )
+        self.assertEqual(
+            resp.headers.get("access-control-allow-credentials"),
+            "true",
+        )
+        allow_methods = resp.headers.get("access-control-allow-methods", "")
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            self.assertIn(method, allow_methods)
+        allow_headers = resp.headers.get("access-control-allow-headers", "").lower()
+        self.assertIn("authorization", allow_headers)
+        self.assertIn("content-type", allow_headers)
+
+    def test_standard_request_includes_cors_headers_for_vercel_and_blocks_unknown_origin(self):
+        allowed_resp = self.client.get(
+            "/",
+            headers={"Origin": self.VERCEL_ORIGIN},
+        )
+        self.assertEqual(allowed_resp.status_code, 200)
+        self.assertEqual(
+            allowed_resp.headers.get("access-control-allow-origin"),
+            self.VERCEL_ORIGIN,
+        )
+        self.assertEqual(
+            allowed_resp.headers.get("access-control-allow-credentials"),
+            "true",
+        )
+
+        disallowed_resp = self.client.options(
+            "/api/auth/login",
+            headers={
+                "Origin": "https://untrusted.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type",
+            },
+        )
+        self.assertEqual(disallowed_resp.status_code, 400)
+        self.assertIsNone(disallowed_resp.headers.get("access-control-allow-origin"))
 
 
 if __name__ == "__main__":

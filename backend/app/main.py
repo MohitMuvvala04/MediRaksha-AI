@@ -46,19 +46,24 @@ app = FastAPI(
 # CORS CONFIGURATION
 # ============================================================
 
-allowed_origins = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "ALLOWED_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(",")
-    if origin.strip()
+default_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://frontend-kohl-five-18.vercel.app",
 ]
+
+env_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+
+allowed_origins = list(dict.fromkeys([*default_origins, *env_origins]))
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=[
         "GET",
         "POST",
@@ -70,7 +75,9 @@ app.add_middleware(
     allow_headers=[
         "Authorization",
         "Content-Type",
-        "Accept"
+        "Accept",
+        "Origin",
+        "X-Requested-With"
     ],
 )
 
