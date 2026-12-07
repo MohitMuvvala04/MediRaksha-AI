@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from pathlib import Path
-import pandas as pd
 
 from app.database import get_db
 from app.config import DATA_DIR
@@ -155,6 +154,8 @@ def get_model_comparison(
             status_code=404,
             detail="Forecast model comparison data is unavailable."
         )
+
+    import pandas as pd
 
     try:
         df = pd.read_csv(file_path)

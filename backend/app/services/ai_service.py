@@ -3,7 +3,6 @@ import json
 import logging
 from pathlib import Path
 
-from google import genai
 from dotenv import load_dotenv
 
 # Configure safe application logging
@@ -33,6 +32,8 @@ def generate_ai_explanation(context: dict) -> str:
         )
 
     try:
+        from google import genai
+
         client = genai.Client(api_key=api_key)
 
         verified_data = json.dumps(
