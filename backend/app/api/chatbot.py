@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.database import get_db
 from app.models.models import User
+from app.services.rate_limit import SlidingWindowRateLimiter, get_int_env
 from app.services.security import require_roles
 from app.services.ai_service import generate_ai_explanation
 
@@ -13,6 +14,32 @@ router = APIRouter(
     prefix="/api/chatbot",
     tags=["AI Conversational Chatbot"]
 )
+
+DEFAULT_CHATBOT_RATE_LIMIT_MAX_REQUESTS = 20
+DEFAULT_CHATBOT_RATE_LIMIT_WINDOW_SECONDS = 60
+
+_chatbot_rate_limiter = SlidingWindowRateLimiter()
+
+
+def clear_chatbot_rate_limit() -> None:
+    """Clear in-memory chatbot rate-limit buckets."""
+    _chatbot_rate_limiter.clear()
+
+
+def _enforce_chatbot_rate_limit(user_id: str) -> None:
+    max_requests = get_int_env(
+        "CHATBOT_RATE_LIMIT_MAX_REQUESTS",
+        DEFAULT_CHATBOT_RATE_LIMIT_MAX_REQUESTS,
+    )
+    window_seconds = get_int_env(
+        "CHATBOT_RATE_LIMIT_WINDOW_SECONDS",
+        DEFAULT_CHATBOT_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    _chatbot_rate_limiter.enforce(
+        limits=((f"chatbot_user:{user_id}", max_requests),),
+        window_seconds=window_seconds,
+        detail="Too many chatbot requests. Please try again shortly.",
+    )
 
 
 ALLOWED_ROLES = (
@@ -282,7 +309,6 @@ def get_expiry_context(db, user):
             ei.days_to_expiry,
             ei.predicted_expiry_waste,
             ei.expiry_risk,
-            ei.recommended_action,
             ei.recommendation
 
         FROM expiry_intelligence ei
@@ -647,6 +673,8 @@ def ask_chatbot(
                     "No facility is assigned to this account."
                 )
             )
+
+        _enforce_chatbot_rate_limit(current_user.id)
 
         # Fetch authorized database context
         context = get_context(

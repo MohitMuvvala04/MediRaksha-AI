@@ -147,6 +147,12 @@ def get_model_comparison(
     )
 ):
 
+    if current_user.role == "FACILITY_PHARMACIST" and not current_user.facility_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is not assigned to a facility."
+        )
+
     file_path = Path(DATA_DIR) / "forecast_model_comparison.csv"
 
     if not file_path.exists():
@@ -159,6 +165,12 @@ def get_model_comparison(
 
     try:
         df = pd.read_csv(file_path)
+
+        if current_user.role == "FACILITY_PHARMACIST":
+            if "facility_id" in df.columns:
+                df = df[df["facility_id"].astype(str) == str(current_user.facility_id)]
+            else:
+                df = df.iloc[0:0]
 
         if df.empty:
             return {

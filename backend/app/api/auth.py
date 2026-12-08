@@ -1,12 +1,9 @@
 
-import os
 import re
-import time
 import logging
 import secrets
 import hashlib
-import threading
-from collections import defaultdict, deque
+from typing import Literal
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,13 +17,27 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.models import User, PasswordResetToken
 
+from app.services.demo_accounts import (
+    DEMO_ROLE_PROFILES,
+    authenticate_demo_role,
+    is_demo_access_enabled,
+    is_demo_email,
+    is_demo_user,
+)
 from app.services.email_service import (
     EmailServiceError,
     build_password_reset_link,
     resolve_email_provider,
     send_password_reset_email,
 )
+from app.services.rate_limit import (
+    SlidingWindowRateLimiter,
+    extract_client_ip,
+    get_int_env,
+)
 from app.services.security import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    JWT_SECRET_KEY,
     verify_password,
     create_access_token,
     get_current_user,
@@ -46,76 +57,99 @@ load_dotenv(dotenv_path=BACKEND_DIR / ".env", override=False)
 RESET_TOKEN_EXPIRE_MINUTES = 20
 DEFAULT_RESET_RATE_LIMIT_MAX_REQUESTS = 5
 DEFAULT_RESET_RATE_LIMIT_WINDOW_SECONDS = 900
+DEFAULT_LOGIN_RATE_LIMIT_MAX_REQUESTS = 10
+DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECONDS = 300
+DEFAULT_DEMO_LOGIN_RATE_LIMIT_MAX_REQUESTS = 20
+DEFAULT_DEMO_LOGIN_RATE_LIMIT_WINDOW_SECONDS = 300
 
-_rate_limit_lock = threading.Lock()
-_reset_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+_reset_rate_limiter = SlidingWindowRateLimiter()
+_login_failure_limiter = SlidingWindowRateLimiter()
+_demo_login_limiter = SlidingWindowRateLimiter()
 
 
 def clear_reset_rate_limit() -> None:
     """Clear in-memory password-reset rate limit buckets."""
-    with _rate_limit_lock:
-        _reset_rate_buckets.clear()
+    _reset_rate_limiter.clear()
 
 
-def _get_reset_rate_limit_config() -> tuple[int, int]:
-    try:
-        max_req = int(
-            os.getenv(
-                "RESET_RATE_LIMIT_MAX_REQUESTS",
-                str(DEFAULT_RESET_RATE_LIMIT_MAX_REQUESTS),
-            )
-        )
-    except ValueError:
-        max_req = DEFAULT_RESET_RATE_LIMIT_MAX_REQUESTS
+def clear_login_rate_limit() -> None:
+    """Clear in-memory failed login rate limit buckets."""
+    _login_failure_limiter.clear()
 
-    try:
-        window_sec = int(
-            os.getenv(
-                "RESET_RATE_LIMIT_WINDOW_SECONDS",
-                str(DEFAULT_RESET_RATE_LIMIT_WINDOW_SECONDS),
-            )
-        )
-    except ValueError:
-        window_sec = DEFAULT_RESET_RATE_LIMIT_WINDOW_SECONDS
 
-    return max(1, max_req), max(1, window_sec)
+def clear_demo_login_rate_limit() -> None:
+    """Clear in-memory demo login rate limit buckets."""
+    _demo_login_limiter.clear()
+
+
+def _enforce_demo_login_rate_limit(client_ip: str) -> None:
+    max_requests = get_int_env(
+        "DEMO_LOGIN_RATE_LIMIT_MAX_REQUESTS",
+        DEFAULT_DEMO_LOGIN_RATE_LIMIT_MAX_REQUESTS,
+    )
+    window_seconds = get_int_env(
+        "DEMO_LOGIN_RATE_LIMIT_WINDOW_SECONDS",
+        DEFAULT_DEMO_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    _demo_login_limiter.enforce(
+        limits=((f"demo_ip:{client_ip}", max_requests),),
+        window_seconds=window_seconds,
+        detail="Too many demo login requests. Please try again later.",
+    )
+
+
+def _get_login_rate_limit_config() -> tuple[int, int]:
+    return (
+        get_int_env("LOGIN_RATE_LIMIT_MAX_REQUESTS", DEFAULT_LOGIN_RATE_LIMIT_MAX_REQUESTS),
+        get_int_env("LOGIN_RATE_LIMIT_WINDOW_SECONDS", DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECONDS),
+    )
+
+
+def _check_login_rate_limit(client_ip: str, email: str) -> None:
+    max_requests, window_seconds = _get_login_rate_limit_config()
+    _login_failure_limiter.check_limits(
+        limits=(
+            (f"ip_email:{client_ip}:{email}", max_requests),
+            (f"ip:{client_ip}", max_requests * 5),
+        ),
+        window_seconds=window_seconds,
+        detail="Too many failed login attempts. Please try again later.",
+    )
+
+
+def _record_failed_login(client_ip: str, email: str) -> None:
+    _, window_seconds = _get_login_rate_limit_config()
+    _login_failure_limiter.record(
+        keys=(f"ip_email:{client_ip}:{email}", f"ip:{client_ip}"),
+        window_seconds=window_seconds,
+    )
+
+
+def _clear_login_failures_for_account(client_ip: str, email: str) -> None:
+    _login_failure_limiter.clear_key(f"ip_email:{client_ip}:{email}")
 
 
 def _extract_client_ip(http_request: Request | None) -> str:
-    if http_request is None:
-        return "unknown"
-    forwarded_for = http_request.headers.get("X-Forwarded-For", "").strip()
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip() or "unknown"
-    if http_request.client and http_request.client.host:
-        return http_request.client.host
-    return "unknown"
+    return extract_client_ip(http_request)
 
 
 def _enforce_reset_rate_limit(client_ip: str, email: str) -> None:
-    max_requests, window_seconds = _get_reset_rate_limit_config()
-    now = time.monotonic()
-    keys = (
-        f"ip:{client_ip}",
-        f"ip_email:{client_ip}:{email}",
+    max_requests = get_int_env(
+        "RESET_RATE_LIMIT_MAX_REQUESTS",
+        DEFAULT_RESET_RATE_LIMIT_MAX_REQUESTS,
     )
-
-    with _rate_limit_lock:
-        for key in keys:
-            bucket = _reset_rate_buckets[key]
-            while bucket and (now - bucket[0]) >= window_seconds:
-                bucket.popleft()
-
-            if len(bucket) >= max_requests:
-                retry_after = max(1, int(window_seconds - (now - bucket[0])))
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many password reset requests. Please try again later.",
-                    headers={"Retry-After": str(retry_after)},
-                )
-
-        for key in keys:
-            _reset_rate_buckets[key].append(now)
+    window_seconds = get_int_env(
+        "RESET_RATE_LIMIT_WINDOW_SECONDS",
+        DEFAULT_RESET_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    _reset_rate_limiter.enforce(
+        limits=(
+            (f"ip:{client_ip}", max_requests),
+            (f"ip_email:{client_ip}:{email}", max_requests),
+        ),
+        window_seconds=window_seconds,
+        detail="Too many password reset requests. Please try again later.",
+    )
 
 router = APIRouter(
     prefix="/api/auth",
@@ -149,6 +183,18 @@ class LoginRequest(BaseModel):
             raise ValueError("Please enter a valid email address.")
 
         return value
+
+
+class DemoLoginRequest(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal[
+        "DISTRICT_ADMIN",
+        "DISTRICT_PHARMACIST",
+        "FACILITY_PHARMACIST",
+        "PROCUREMENT_OFFICER",
+    ]
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -259,6 +305,18 @@ def send_reset_email(email: str, reset_link: str) -> bool:
     )
 
 
+def _serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "facility_id": user.facility_id,
+        "is_active": user.is_active,
+        "is_demo": is_demo_user(user),
+    }
+
+
 # ============================================================
 # LOGIN API
 # ============================================================
@@ -266,8 +324,11 @@ def send_reset_email(email: str, reset_link: str) -> bool:
 @router.post("/login")
 def login(
     request: LoginRequest,
+    http_request: Request,
     db: Session = Depends(get_db)
 ):
+    client_ip = _extract_client_ip(http_request)
+    _check_login_rate_limit(client_ip, request.email)
 
     user = (
         db.query(User)
@@ -279,7 +340,7 @@ def login(
         request.password,
         user.password_hash
     ):
-
+        _record_failed_login(client_ip, request.email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -293,8 +354,12 @@ def login(
             detail="Your account is inactive. Contact the administrator."
         )
 
+    _clear_login_failures_for_account(client_ip, request.email)
+
+    demo_mode = is_demo_user(user)
     access_token = create_access_token(
-        user_id=user.id
+        user_id=user.id,
+        extra_claims={"demo": True} if demo_mode else None,
     )
 
     return {
@@ -302,15 +367,58 @@ def login(
         "message": "Login successful.",
         "access_token": access_token,
         "token_type": "bearer",
-        "expires_in_minutes": 30,
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
-            "role": user.role,
-            "facility_id": user.facility_id,
-            "is_active": user.is_active
-        }
+        "expires_in_minutes": ACCESS_TOKEN_EXPIRE_MINUTES,
+        "demo_mode": demo_mode,
+        "user": _serialize_user(user),
+    }
+
+
+# ============================================================
+# RECRUITER DEMO LOGIN API
+# ============================================================
+
+@router.post("/demo-login")
+def demo_login(
+    payload: DemoLoginRequest,
+    http_request: Request,
+    db: Session = Depends(get_db),
+):
+    if not is_demo_access_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recruiter demo access is currently disabled.",
+        )
+
+    client_ip = _extract_client_ip(http_request)
+    _enforce_demo_login_rate_limit(client_ip)
+
+    if payload.role not in DEMO_ROLE_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported demo role.",
+        )
+
+    user = authenticate_demo_role(
+        db,
+        payload.role,
+        jwt_secret_key=JWT_SECRET_KEY,
+        hash_password_fn=hash_password,
+        verify_password_fn=verify_password,
+    )
+
+    access_token = create_access_token(
+        user_id=user.id,
+        extra_claims={"demo": True},
+    )
+
+    return {
+        "success": True,
+        "message": "Demo login successful.",
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in_minutes": ACCESS_TOKEN_EXPIRE_MINUTES,
+        "demo_mode": True,
+        "user": _serialize_user(user),
     }
 
 
@@ -326,6 +434,12 @@ def forgot_password(
 ):
     client_ip = _extract_client_ip(http_request)
     _enforce_reset_rate_limit(client_ip, payload.email)
+
+    if is_demo_email(payload.email):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password reset is disabled for demo accounts.",
+        )
 
     try:
         provider = resolve_email_provider()
@@ -361,6 +475,12 @@ def forgot_password(
 
     if not user:
         return generic_response
+
+    if is_demo_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password reset is disabled for demo accounts.",
+        )
 
     try:
         # Invalidate previous unused reset tokens.
@@ -495,6 +615,12 @@ def reset_password(
             detail="Invalid or expired password reset link."
         )
 
+    if is_demo_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password reset is disabled for demo accounts.",
+        )
+
     try:
 
         user.password_hash = hash_password(
@@ -546,14 +672,8 @@ def get_my_profile(
 
     return {
         "success": True,
-        "user": {
-            "id": current_user.id,
-            "email": current_user.email,
-            "full_name": current_user.full_name,
-            "role": current_user.role,
-            "facility_id": current_user.facility_id,
-            "is_active": current_user.is_active
-        }
+        "demo_mode": is_demo_user(current_user),
+        "user": _serialize_user(current_user),
     }
 
 

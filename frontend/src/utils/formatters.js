@@ -85,7 +85,11 @@ export function exportToCsv(filename, columns, rows) {
   if (!Array.isArray(rows) || rows.length === 0) return;
 
   const escapeCell = (val) => {
-    const str = val === null || val === undefined ? "" : String(val);
+    let str = val === null || val === undefined ? "" : String(val);
+    // Guard against spreadsheet formula injection while preserving plain negative numbers
+    if (/^[=+@\t\r]/.test(str) || (/^-/.test(str) && !/^-\d+(\.\d+)?$/.test(str))) {
+      str = `'${str}`;
+    }
     const escaped = str.replace(/"/g, '""');
     return /[",\n]/.test(escaped) ? `"${escaped}"` : escaped;
   };

@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Text,
     ForeignKey,
+    Index,
 )
 from sqlalchemy.sql import func
 
@@ -51,19 +52,29 @@ class Medicine(Base):
 
 class ConsumptionHistory(Base):
     __tablename__ = "consumption_history"
+    __table_args__ = (
+        Index(
+            "ix_consumption_history_fac_med_date",
+            "facility_id",
+            "medicine_id",
+            "date",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
-    date = Column(Date, nullable=False)
+    date = Column(Date, nullable=False, index=True)
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     consumed_quantity = Column(Float, nullable=False)
@@ -75,21 +86,31 @@ class ConsumptionHistory(Base):
 
 class InventoryBatch(Base):
     __tablename__ = "inventory_batches"
+    __table_args__ = (
+        Index(
+            "ix_inventory_batches_fac_med_exp",
+            "facility_id",
+            "medicine_id",
+            "expiry_date",
+        ),
+    )
 
     batch_id = Column(String(100), primary_key=True)
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     quantity = Column(Float, nullable=False)
-    expiry_date = Column(Date, nullable=False)
+    expiry_date = Column(Date, nullable=False, index=True)
     received_date = Column(Date)
 
 
@@ -99,24 +120,33 @@ class InventoryBatch(Base):
 
 class StockoutPrediction(Base):
     __tablename__ = "stockout_predictions"
+    __table_args__ = (
+        Index(
+            "ix_stockout_predictions_fac_med",
+            "facility_id",
+            "medicine_id",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     available_stock = Column(Float)
     average_daily_demand = Column(Float)
     days_of_stock = Column(Float)
     predicted_stockout_date = Column(Date)
-    risk_level = Column(String(30))
+    risk_level = Column(String(30), index=True)
 
 
 # ============================================================
@@ -125,30 +155,40 @@ class StockoutPrediction(Base):
 
 class ExpiryIntelligence(Base):
     __tablename__ = "expiry_intelligence"
+    __table_args__ = (
+        Index(
+            "ix_expiry_intelligence_fac_risk",
+            "facility_id",
+            "expiry_risk",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     batch_id = Column(
         String(100),
-        ForeignKey("inventory_batches.batch_id")
+        ForeignKey("inventory_batches.batch_id"),
+        index=True,
     )
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     current_quantity = Column(Float)
     daily_demand = Column(Float)
     expiry_date = Column(Date)
-    days_to_expiry = Column(Integer)
+    days_to_expiry = Column(Integer, index=True)
     predicted_expiry_waste = Column(Float)
-    expiry_risk = Column(String(30))
+    expiry_risk = Column(String(30), index=True)
     recommendation = Column(String(100))
 
 
@@ -158,26 +198,36 @@ class ExpiryIntelligence(Base):
 
 class TransferProposal(Base):
     __tablename__ = "transfer_proposals"
+    __table_args__ = (
+        Index(
+            "ix_transfer_proposals_status_date",
+            "status",
+            "generated_date",
+        ),
+    )
 
     proposal_id = Column(String(100), primary_key=True)
 
     donor_facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     donor_facility_name = Column(String(150))
 
     recipient_facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     recipient_facility_name = Column(String(150))
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     medicine_name = Column(String(150))
@@ -212,11 +262,12 @@ class TransferProposal(Base):
     expiry_feasibility = Column(String(30))
     reason = Column(Text)
 
-    generated_date = Column(Date)
+    generated_date = Column(Date, index=True)
 
     status = Column(
         String(30),
-        default="PENDING_APPROVAL"
+        default="PENDING_APPROVAL",
+        index=True,
     )
 
 
@@ -226,19 +277,28 @@ class TransferProposal(Base):
 
 class ProcurementRecommendation(Base):
     __tablename__ = "procurement_recommendations"
+    __table_args__ = (
+        Index(
+            "ix_procurement_fac_med",
+            "facility_id",
+            "medicine_id",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     facility_name = Column(String(150))
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
     medicine_name = Column(String(150))
@@ -259,7 +319,7 @@ class ProcurementRecommendation(Base):
     inventory_position = Column(Float)
     recommended_order_quantity = Column(Float)
 
-    procurement_status = Column(String(30))
+    procurement_status = Column(String(30), index=True)
 
 
 # ============================================================
@@ -268,22 +328,32 @@ class ProcurementRecommendation(Base):
 
 class DemandForecast(Base):
     __tablename__ = "demand_forecasts"
+    __table_args__ = (
+        Index(
+            "ix_demand_forecasts_fac_med_date",
+            "facility_id",
+            "medicine_id",
+            "forecast_date",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     facility_id = Column(
         String(20),
-        ForeignKey("facilities.id")
+        ForeignKey("facilities.id"),
+        index=True,
     )
 
     medicine_id = Column(
         String(20),
-        ForeignKey("medicines.id")
+        ForeignKey("medicines.id"),
+        index=True,
     )
 
-    forecast_date = Column(Date)
+    forecast_date = Column(Date, index=True)
     predicted_demand = Column(Float)
-    model_used = Column(String(50))
+    model_used = Column(String(50), index=True)
 
     forecast_horizon_day = Column(Integer)
     data_type = Column(String(50))
@@ -295,13 +365,22 @@ class DemandForecast(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        Index(
+            "ix_notifications_fac_read_created",
+            "facility_id",
+            "is_read",
+            "created_at",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     facility_id = Column(
         String(20),
         ForeignKey("facilities.id"),
-        nullable=True
+        nullable=True,
+        index=True,
     )
 
     medicine_id = Column(
@@ -313,14 +392,15 @@ class Notification(Base):
     title = Column(String(200), nullable=False)
     message = Column(Text)
 
-    severity = Column(String(30))
+    severity = Column(String(30), index=True)
     channel = Column(String(30), default="IN_APP")
 
-    is_read = Column(Boolean, default=False)
+    is_read = Column(Boolean, default=False, index=True)
 
     created_at = Column(
         DateTime(timezone=True),
-        server_default=func.now()
+        server_default=func.now(),
+        index=True,
     )
 
 
@@ -335,7 +415,8 @@ class ApprovalHistory(Base):
 
     proposal_id = Column(
         String(100),
-        ForeignKey("transfer_proposals.proposal_id")
+        ForeignKey("transfer_proposals.proposal_id"),
+        index=True,
     )
 
     action = Column(String(30), nullable=False)
@@ -344,7 +425,8 @@ class ApprovalHistory(Base):
 
     created_at = Column(
         DateTime(timezone=True),
-        server_default=func.now()
+        server_default=func.now(),
+        index=True,
     )
 
 

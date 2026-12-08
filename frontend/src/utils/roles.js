@@ -27,6 +27,10 @@ export const DISTRICT_APPROVAL_ROLES = [
   ROLES.DISTRICT_PHARMACIST,
 ];
 
+export function isDemoUser(user) {
+  return Boolean(user?.is_demo);
+}
+
 export function hasRole(user, allowedRoles) {
   if (!allowedRoles || allowedRoles.length === 0) return true;
   if (!user?.role) return false;
@@ -34,12 +38,49 @@ export function hasRole(user, allowedRoles) {
 }
 
 export function canApproveTransfers(user) {
+  if (isDemoUser(user)) return false;
   return hasRole(user, DISTRICT_APPROVAL_ROLES);
 }
 
 export function canGenerateNotifications(user) {
+  if (isDemoUser(user)) return false;
   return hasRole(user, DISTRICT_APPROVAL_ROLES);
 }
+
+export function canManageNotifications(user) {
+  return Boolean(user) && !isDemoUser(user);
+}
+
+export const DEMO_ROLE_PROFILES = [
+  {
+    role: ROLES.DISTRICT_ADMIN,
+    title: "District Admin",
+    scope: "District-Wide Oversight",
+    description:
+      "Full visibility across all facilities, stockout alerts, expiry intelligence, redistribution queues, procurement, and analytics.",
+  },
+  {
+    role: ROLES.DISTRICT_PHARMACIST,
+    title: "District Pharmacist",
+    scope: "Clinical & Transfer Review",
+    description:
+      "District-wide stockout and expiry monitoring, inter-facility transfer inspection, demand forecasts, and AI copilot access.",
+  },
+  {
+    role: ROLES.FACILITY_PHARMACIST,
+    title: "Facility Pharmacist",
+    scope: "Facility FAC003 · Patamata UHC",
+    description:
+      "Facility-scoped operations for Urban Health Centre Patamata: local stockouts, batch expiry, transfers, and inventory.",
+  },
+  {
+    role: ROLES.PROCUREMENT_OFFICER,
+    title: "Procurement Officer",
+    scope: "Replenishment & Orders",
+    description:
+      "Focused procurement workspace with reorder recommendations, demand forecasts, inventory ledger, and procurement alerts.",
+  },
+];
 
 export const ROUTE_META = {
   "/dashboard": {

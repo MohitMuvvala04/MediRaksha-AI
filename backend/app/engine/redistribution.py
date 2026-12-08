@@ -530,6 +530,23 @@ def generate_transfer_proposals():
 
             for _, batch in donor_batches.iterrows():
 
+                # Re-read remaining stock and transferable headroom on each batch
+                # so multi-batch allocations cannot bypass the donor's reserve.
+                donor_stock = remaining_stock.get(
+                    (donor_id, medicine_id),
+                    0
+                )
+                transfer_limit = donor_transfer_limits.get(
+                    (donor_id, medicine_id),
+                    0
+                )
+
+                if (
+                    donor_stock < MINIMUM_TRANSFER_QUANTITY
+                    or transfer_limit < MINIMUM_TRANSFER_QUANTITY
+                ):
+                    break
+
                 batch_id = batch["batch_id"]
 
                 available_batch_quantity = (

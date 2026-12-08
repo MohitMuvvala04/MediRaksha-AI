@@ -71,11 +71,11 @@ def calculate_stockout_predictions():
             group["consumed_quantity"].sum() / 28
         )
 
-        # Find available stock.
+        # Find non-expired available stock (consistent >= today boundary).
         matching_stock = inventory[
             (inventory["facility_id"] == facility_id)
             & (inventory["medicine_id"] == medicine_id)
-            & (inventory["expiry_date"] > today)
+            & (inventory["expiry_date"] >= today)
         ]
 
         available_stock = int(

@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.database import get_db
 from app.models.models import User
+from app.services.rate_limit import SlidingWindowRateLimiter, get_int_env
 from app.services.security import require_roles
 from app.services.ai_service import generate_ai_explanation
 
@@ -13,6 +14,26 @@ router = APIRouter(
     prefix="/api/ai",
     tags=["AI Intelligence"]
 )
+
+DEFAULT_AI_RATE_LIMIT_MAX_REQUESTS = 30
+DEFAULT_AI_RATE_LIMIT_WINDOW_SECONDS = 60
+
+_ai_rate_limiter = SlidingWindowRateLimiter()
+
+
+def clear_ai_rate_limit() -> None:
+    """Clear in-memory AI explanation rate-limit buckets."""
+    _ai_rate_limiter.clear()
+
+
+def _enforce_ai_rate_limit(user_id: str) -> None:
+    max_requests = get_int_env("AI_RATE_LIMIT_MAX_REQUESTS", DEFAULT_AI_RATE_LIMIT_MAX_REQUESTS)
+    window_seconds = get_int_env("AI_RATE_LIMIT_WINDOW_SECONDS", DEFAULT_AI_RATE_LIMIT_WINDOW_SECONDS)
+    _ai_rate_limiter.enforce(
+        limits=((f"ai_user:{user_id}", max_requests),),
+        window_seconds=window_seconds,
+        detail="Too many AI explanation requests. Please try again shortly.",
+    )
 
 
 # ============================================================
@@ -68,6 +89,24 @@ def explain_operational_data(
 ):
 
     category = request.category.strip().lower()
+
+    supported_categories = {"stockout", "expiry", "transfer", "procurement"}
+    if category not in supported_categories:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Supported categories: stockout, expiry, "
+                "transfer, procurement."
+            )
+        )
+
+    if current_user.role == "PROCUREMENT_OFFICER" and category != "procurement":
+        raise HTTPException(
+            status_code=403,
+            detail="Procurement officers are only authorized to explain procurement records."
+        )
+
+    _enforce_ai_rate_limit(current_user.id)
 
     configurations = {
         "stockout": {

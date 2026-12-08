@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.models import User
+from app.services.demo_accounts import is_demo_user
 
 
 # ============================================================
@@ -81,7 +82,8 @@ def verify_password(
 
 def create_access_token(
     user_id: str,
-    expires_delta: timedelta | None = None
+    expires_delta: timedelta | None = None,
+    extra_claims: dict | None = None,
 ) -> str:
 
     now = datetime.now(timezone.utc)
@@ -99,6 +101,9 @@ def create_access_token(
         "exp": expiration,
         "type": "access"
     }
+
+    if extra_claims and extra_claims.get("demo") is True:
+        payload["demo"] = True
 
     return jwt.encode(
         payload,
@@ -196,6 +201,8 @@ def get_current_user(
             detail="Your account has been deactivated."
         )
 
+    user._is_demo_session = bool(payload.get("demo")) or is_demo_user(user)
+
     return user
 
 
@@ -221,3 +228,23 @@ def require_roles(*allowed_roles: str):
         return current_user
 
     return role_checker
+
+
+def require_write_roles(*allowed_roles: str):
+    """Enforce RBAC roles and block read-only demo accounts from write operations."""
+    role_checker = require_roles(*allowed_roles)
+
+    def write_checker(
+        current_user: User = Depends(role_checker)
+    ) -> User:
+        if is_demo_user(current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Demo accounts are read-only. "
+                    "This action is disabled in Demo Mode."
+                )
+            )
+        return current_user
+
+    return write_checker

@@ -13,11 +13,16 @@ import {
   Pill,
   Radio,
   Clock,
+  ShieldAlert,
 } from "lucide-react";
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { canGenerateNotifications } from "../utils/roles";
+import {
+  canGenerateNotifications,
+  canManageNotifications,
+  isDemoUser,
+} from "../utils/roles";
 import PageHeader from "../components/ui/PageHeader";
 import KpiCard from "../components/ui/KpiCard";
 import StatusBadge from "../components/ui/StatusBadge";
@@ -70,7 +75,9 @@ export default function Notifications() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
+  const demoMode = isDemoUser(user);
   const userCanGenerate = canGenerateNotifications(user);
+  const userCanManage = canManageNotifications(user);
 
   const fetchNotificationsData = useCallback(async () => {
     const [notificationResponse, summaryResponse] = await Promise.all([
@@ -163,6 +170,7 @@ export default function Notifications() {
   };
 
   const handleMarkAsRead = async (id) => {
+    if (!userCanManage) return;
     try {
       setMarkingId(id);
       setError("");
@@ -178,6 +186,7 @@ export default function Notifications() {
   };
 
   const handleMarkAllAsRead = async () => {
+    if (!userCanManage) return;
     try {
       setMarkingAll(true);
       setError("");
@@ -268,22 +277,24 @@ export default function Notifications() {
         subtitle="Monitor critical supply-chain alerts, expiry warnings, and operational updates."
         actions={
           <>
-            <button
-              type="button"
-              onClick={handleMarkAllAsRead}
-              disabled={
-                markingAll ||
-                refreshing ||
-                Number(summary.unread_notifications ?? 0) === 0
-              }
-              className="mr-btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-45"
-            >
-              <CheckCheck
-                size={15}
-                className={markingAll ? "animate-pulse" : ""}
-              />
-              <span>{markingAll ? "Marking..." : "Mark All Read"}</span>
-            </button>
+            {userCanManage && (
+              <button
+                type="button"
+                onClick={handleMarkAllAsRead}
+                disabled={
+                  markingAll ||
+                  refreshing ||
+                  Number(summary.unread_notifications ?? 0) === 0
+                }
+                className="mr-btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-45"
+              >
+                <CheckCheck
+                  size={15}
+                  className={markingAll ? "animate-pulse" : ""}
+                />
+                <span>{markingAll ? "Marking..." : "Mark All Read"}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -315,6 +326,17 @@ export default function Notifications() {
           </>
         }
       />
+
+      {demoMode && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 dark:border-amber-400/25 dark:bg-amber-500/10">
+          <ShieldAlert size={18} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" />
+          <div className="text-xs leading-relaxed text-amber-900 dark:text-amber-100">
+            <span className="font-bold">Demo Mode (Read-Only):</span>{" "}
+            Notification alert generation and read-status updates are disabled
+            in the recruiter demonstration environment.
+          </div>
+        </div>
+      )}
 
       {error && (
         <ErrorBanner
@@ -521,19 +543,25 @@ export default function Notifications() {
 
                   <div className="flex shrink-0 items-center self-start">
                     {!notification.is_read ? (
-                      <button
-                        type="button"
-                        disabled={isMarking || markingAll}
-                        onClick={() => handleMarkAsRead(notification.id)}
-                        className="mr-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                      >
-                        {isMarking ? (
-                          <RefreshCw size={13} className="animate-spin" />
-                        ) : (
-                          <Check size={14} />
-                        )}
-                        <span>{isMarking ? "Saving..." : "Mark Read"}</span>
-                      </button>
+                      userCanManage ? (
+                        <button
+                          type="button"
+                          disabled={isMarking || markingAll}
+                          onClick={() => handleMarkAsRead(notification.id)}
+                          className="mr-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                        >
+                          {isMarking ? (
+                            <RefreshCw size={13} className="animate-spin" />
+                          ) : (
+                            <Check size={14} />
+                          )}
+                          <span>{isMarking ? "Saving..." : "Mark Read"}</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-[#112748] dark:text-slate-400">
+                          Read-Only
+                        </span>
+                      )
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-[#112748] dark:text-slate-400">
                         <CheckCheck size={13} />

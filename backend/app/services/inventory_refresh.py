@@ -2,7 +2,7 @@ from datetime import date, timedelta
 import math
 
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, insert
 
 from app.models.models import (
     Facility,
@@ -24,7 +24,7 @@ from app.config import (
 
 
 # ============================================================
-# 1. DAILY DEMAND CALCULATION
+# 1. DAILY DEMAND CALCULATION (SINGLE PAIR + BULK)
 # ============================================================
 
 def calculate_daily_demand(
@@ -55,8 +55,41 @@ def calculate_daily_demand(
     return float(total or 0) / 28
 
 
+def fetch_bulk_daily_demands(
+    db: Session,
+    today: date,
+) -> dict[tuple[str, str], float]:
+    """Fetch 28-day daily demand averages for all facility-medicine pairs in one query."""
+    start_date = today - timedelta(days=27)
+
+    rows = (
+        db.query(
+            ConsumptionHistory.facility_id,
+            ConsumptionHistory.medicine_id,
+            func.coalesce(
+                func.sum(ConsumptionHistory.consumed_quantity),
+                0,
+            ),
+        )
+        .filter(
+            ConsumptionHistory.date >= start_date,
+            ConsumptionHistory.date <= today,
+        )
+        .group_by(
+            ConsumptionHistory.facility_id,
+            ConsumptionHistory.medicine_id,
+        )
+        .all()
+    )
+
+    return {
+        (facility_id, medicine_id): float(total or 0) / 28
+        for facility_id, medicine_id, total in rows
+    }
+
+
 # ============================================================
-# 2. STOCK RISK CALCULATION
+# 2. STOCKOUT RISK CALCULATION
 # ============================================================
 
 def calculate_risk(days_remaining):
@@ -71,7 +104,7 @@ def calculate_risk(days_remaining):
 
 
 # ============================================================
-# 3. AVAILABLE INVENTORY CALCULATION
+# 3. AVAILABLE INVENTORY CALCULATION (SINGLE PAIR + BULK)
 # ============================================================
 
 def get_available_stock(
@@ -100,6 +133,37 @@ def get_available_stock(
     return float(total or 0)
 
 
+def fetch_bulk_available_stocks(
+    db: Session,
+    today: date,
+) -> dict[tuple[str, str], float]:
+    """Fetch total available stock for all facility-medicine pairs in one query."""
+    rows = (
+        db.query(
+            InventoryBatch.facility_id,
+            InventoryBatch.medicine_id,
+            func.coalesce(
+                func.sum(InventoryBatch.quantity),
+                0,
+            ),
+        )
+        .filter(
+            InventoryBatch.expiry_date >= today,
+            InventoryBatch.quantity > 0,
+        )
+        .group_by(
+            InventoryBatch.facility_id,
+            InventoryBatch.medicine_id,
+        )
+        .all()
+    )
+
+    return {
+        (facility_id, medicine_id): float(total or 0)
+        for facility_id, medicine_id, total in rows
+    }
+
+
 # ============================================================
 # 4. REFRESH STOCKOUT PREDICTIONS
 # ============================================================
@@ -107,10 +171,21 @@ def get_available_stock(
 def refresh_stockout_predictions(
     db: Session,
     today: date,
+    *,
+    facilities: list | None = None,
+    medicines: list | None = None,
+    demand_map: dict[tuple[str, str], float] | None = None,
+    stock_map: dict[tuple[str, str], float] | None = None,
 ):
 
-    facilities = db.query(Facility).all()
-    medicines = db.query(Medicine).all()
+    facilities = facilities if facilities is not None else db.query(Facility).all()
+    medicines = medicines if medicines is not None else db.query(Medicine).all()
+    demand_map = (
+        demand_map if demand_map is not None else fetch_bulk_daily_demands(db, today)
+    )
+    stock_map = (
+        stock_map if stock_map is not None else fetch_bulk_available_stocks(db, today)
+    )
 
     results = []
 
@@ -118,19 +193,9 @@ def refresh_stockout_predictions(
 
         for medicine in medicines:
 
-            demand = calculate_daily_demand(
-                db,
-                facility.id,
-                medicine.id,
-                today,
-            )
-
-            stock = get_available_stock(
-                db,
-                facility.id,
-                medicine.id,
-                today,
-            )
+            pair = (facility.id, medicine.id)
+            demand = demand_map.get(pair, 0.0)
+            stock = stock_map.get(pair, 0.0)
 
             if demand > 0:
 
@@ -150,28 +215,31 @@ def refresh_stockout_predictions(
                 predicted_date = None
                 risk = "NO_DEMAND"
 
-            results.append(
-                StockoutPrediction(
-                    facility_id=facility.id,
-                    medicine_id=medicine.id,
-                    available_stock=round(stock, 2),
-                    average_daily_demand=round(demand, 2),
-                    days_of_stock=(
-                        round(days_remaining, 2)
-                        if days_remaining is not None
-                        else None
-                    ),
-                    predicted_stockout_date=predicted_date,
-                    risk_level=risk,
-                )
-            )
+            results.append({
+                "facility_id": facility.id,
+                "medicine_id": medicine.id,
+                "available_stock": round(stock, 2),
+                "average_daily_demand": round(demand, 2),
+                "days_of_stock": (
+                    round(days_remaining, 2)
+                    if days_remaining is not None
+                    else None
+                ),
+                "predicted_stockout_date": predicted_date,
+                "risk_level": risk,
+            })
 
-    # Replace existing predictions.
+    # Replace existing predictions using a single batched bulk insert.
     db.query(StockoutPrediction).delete(
         synchronize_session=False
     )
 
-    db.add_all(results)
+    if results:
+        db.execute(
+            insert(StockoutPrediction),
+            results,
+            execution_options={"render_nulls": True},
+        )
 
     return len(results)
 
@@ -287,7 +355,13 @@ def get_expiry_recommendation(
 def refresh_expiry_intelligence(
     db: Session,
     today: date,
+    *,
+    demand_map: dict[tuple[str, str], float] | None = None,
 ):
+
+    demand_map = (
+        demand_map if demand_map is not None else fetch_bulk_daily_demands(db, today)
+    )
 
     inventory = (
         db.query(InventoryBatch)
@@ -313,12 +387,7 @@ def refresh_expiry_intelligence(
 
     for (facility_id, medicine_id), batches in grouped.items():
 
-        demand = calculate_daily_demand(
-            db,
-            facility_id,
-            medicine_id,
-            today,
-        )
+        demand = demand_map.get((facility_id, medicine_id), 0.0)
 
         simulated = simulate_batch_expiry(
             batches,
@@ -334,32 +403,33 @@ def refresh_expiry_intelligence(
 
             waste = batch["predicted_waste"]
 
-            results.append(
-                ExpiryIntelligence(
-                    batch_id=batch["batch_id"],
-                    facility_id=facility_id,
-                    medicine_id=medicine_id,
-                    current_quantity=batch["quantity"],
-                    daily_demand=round(demand, 2),
-                    expiry_date=batch["expiry_date"],
-                    days_to_expiry=expiry_days,
-                    predicted_expiry_waste=round(waste, 2),
-                    expiry_risk=(
-                        "HIGH" if waste > 0 else "LOW"
-                    ),
-                    recommendation=get_expiry_recommendation(
-                        waste,
-                        expiry_days,
-                    ),
-                )
-            )
+            results.append({
+                "batch_id": batch["batch_id"],
+                "facility_id": facility_id,
+                "medicine_id": medicine_id,
+                "current_quantity": batch["quantity"],
+                "daily_demand": round(demand, 2),
+                "expiry_date": batch["expiry_date"],
+                "days_to_expiry": expiry_days,
+                "predicted_expiry_waste": round(waste, 2),
+                "expiry_risk": "HIGH" if waste > 0 else "LOW",
+                "recommendation": get_expiry_recommendation(
+                    waste,
+                    expiry_days,
+                ),
+            })
 
-    # Replace existing expiry intelligence.
+    # Replace existing expiry intelligence using a single batched bulk insert.
     db.query(ExpiryIntelligence).delete(
         synchronize_session=False
     )
 
-    db.add_all(results)
+    if results:
+        db.execute(
+            insert(ExpiryIntelligence),
+            results,
+            execution_options={"render_nulls": True},
+        )
 
     return len(results)
 
@@ -371,13 +441,29 @@ def refresh_expiry_intelligence(
 def refresh_procurement_recommendations(
     db: Session,
     today: date,
+    *,
+    facilities: list | None = None,
+    medicines: list | None = None,
+    demand_map: dict[tuple[str, str], float] | None = None,
+    stock_map: dict[tuple[str, str], float] | None = None,
 ):
 
-    facilities = db.query(Facility).all()
-    medicines = db.query(Medicine).all()
+    facilities = facilities if facilities is not None else db.query(Facility).all()
+    medicines = medicines if medicines is not None else db.query(Medicine).all()
+    demand_map = (
+        demand_map if demand_map is not None else fetch_bulk_daily_demands(db, today)
+    )
+    stock_map = (
+        stock_map if stock_map is not None else fetch_bulk_available_stocks(db, today)
+    )
 
     approved_transfers = (
-        db.query(TransferProposal)
+        db.query(
+            TransferProposal.donor_facility_id,
+            TransferProposal.recipient_facility_id,
+            TransferProposal.medicine_id,
+            TransferProposal.proposed_quantity,
+        )
         .filter(
             TransferProposal.status == "APPROVED"
         )
@@ -387,27 +473,21 @@ def refresh_procurement_recommendations(
     incoming = {}
     outgoing = {}
 
-    for transfer in approved_transfers:
+    for donor_id, recipient_id, medicine_id, proposed_quantity in approved_transfers:
 
         incoming_key = (
-            transfer.recipient_facility_id,
-            transfer.medicine_id,
+            recipient_id,
+            medicine_id,
         )
 
         outgoing_key = (
-            transfer.donor_facility_id,
-            transfer.medicine_id,
+            donor_id,
+            medicine_id,
         )
 
-        incoming[incoming_key] = (
-            incoming.get(incoming_key, 0)
-            + float(transfer.proposed_quantity or 0)
-        )
-
-        outgoing[outgoing_key] = (
-            outgoing.get(outgoing_key, 0)
-            + float(transfer.proposed_quantity or 0)
-        )
+        qty = float(proposed_quantity or 0)
+        incoming[incoming_key] = incoming.get(incoming_key, 0) + qty
+        outgoing[outgoing_key] = outgoing.get(outgoing_key, 0) + qty
 
     results = []
 
@@ -415,19 +495,9 @@ def refresh_procurement_recommendations(
 
         for medicine in medicines:
 
-            demand = calculate_daily_demand(
-                db,
-                facility.id,
-                medicine.id,
-                today,
-            )
-
-            current_stock = get_available_stock(
-                db,
-                facility.id,
-                medicine.id,
-                today,
-            )
+            pair = (facility.id, medicine.id)
+            demand = demand_map.get(pair, 0.0)
+            current_stock = stock_map.get(pair, 0.0)
 
             lead_time = int(
                 medicine.lead_time_days or 7
@@ -436,15 +506,8 @@ def refresh_procurement_recommendations(
             safety_days = DEFAULT_SAFETY_STOCK_DAYS
             review_days = DEFAULT_REVIEW_PERIOD_DAYS
 
-            incoming_quantity = incoming.get(
-                (facility.id, medicine.id),
-                0,
-            )
-
-            outgoing_quantity = outgoing.get(
-                (facility.id, medicine.id),
-                0,
-            )
+            incoming_quantity = incoming.get(pair, 0)
+            outgoing_quantity = outgoing.get(pair, 0)
 
             # Approved transfers already update actual inventory
             # batches in PostgreSQL. Do not count them twice.
@@ -493,39 +556,42 @@ def refresh_procurement_recommendations(
                     order_quantity = 0
                     status = "STOCK_SUFFICIENT"
 
-            results.append(
-                ProcurementRecommendation(
-                    facility_id=facility.id,
-                    facility_name=facility.name,
-                    medicine_id=medicine.id,
-                    medicine_name=medicine.name,
-                    current_stock=round(current_stock, 2),
-                    average_daily_demand=round(demand, 2),
-                    lead_time_days=lead_time,
-                    safety_stock_days=safety_days,
-                    review_period_days=review_days,
-                    reorder_point=round(reorder_point, 2),
-                    target_stock=round(target_stock, 2),
-                    approved_incoming_transfers=round(
-                        incoming_quantity, 2
-                    ),
-                    approved_outgoing_transfers=round(
-                        outgoing_quantity, 2
-                    ),
-                    inventory_position=round(
-                        inventory_position, 2
-                    ),
-                    recommended_order_quantity=order_quantity,
-                    procurement_status=status,
-                )
-            )
+            results.append({
+                "facility_id": facility.id,
+                "facility_name": facility.name,
+                "medicine_id": medicine.id,
+                "medicine_name": medicine.name,
+                "current_stock": round(current_stock, 2),
+                "average_daily_demand": round(demand, 2),
+                "lead_time_days": lead_time,
+                "safety_stock_days": safety_days,
+                "review_period_days": review_days,
+                "reorder_point": round(reorder_point, 2),
+                "target_stock": round(target_stock, 2),
+                "approved_incoming_transfers": round(
+                    incoming_quantity, 2
+                ),
+                "approved_outgoing_transfers": round(
+                    outgoing_quantity, 2
+                ),
+                "inventory_position": round(
+                    inventory_position, 2
+                ),
+                "recommended_order_quantity": order_quantity,
+                "procurement_status": status,
+            })
 
-    # Replace existing procurement recommendations.
+    # Replace existing procurement recommendations using a single batched bulk insert.
     db.query(ProcurementRecommendation).delete(
         synchronize_session=False
     )
 
-    db.add_all(results)
+    if results:
+        db.execute(
+            insert(ProcurementRecommendation),
+            results,
+            execution_options={"render_nulls": True},
+        )
 
     return len(results)
 
@@ -540,19 +606,33 @@ def refresh_inventory_intelligence(
 
     today = date.today()
 
+    facilities = db.query(Facility).all()
+    medicines = db.query(Medicine).all()
+    demand_map = fetch_bulk_daily_demands(db, today)
+    stock_map = fetch_bulk_available_stocks(db, today)
+
     stockout_count = refresh_stockout_predictions(
         db,
         today,
+        facilities=facilities,
+        medicines=medicines,
+        demand_map=demand_map,
+        stock_map=stock_map,
     )
 
     expiry_count = refresh_expiry_intelligence(
         db,
         today,
+        demand_map=demand_map,
     )
 
     procurement_count = refresh_procurement_recommendations(
         db,
         today,
+        facilities=facilities,
+        medicines=medicines,
+        demand_map=demand_map,
+        stock_map=stock_map,
     )
 
     # IMPORTANT:

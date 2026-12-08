@@ -11,7 +11,7 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../hooks/useTheme";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ROUTE_META } from "../../utils/roles";
+import { ROUTE_META, isDemoUser } from "../../utils/roles";
 import { formatRoleLabel } from "../../utils/formatters";
 
 function getInitials(name) {
@@ -86,8 +86,18 @@ export default function Topbar({
         </div>
       </div>
 
-      {/* Right: Scope Pill, Theme Toggle, Notifications, User Profile, Sign Out */}
+      {/* Right: Demo Badge, Scope Pill, Theme Toggle, Notifications, User Profile, Sign Out */}
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        {isDemoUser(user) && (
+          <span
+            data-testid="demo-mode-badge"
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-300" />
+            <span>DEMO MODE</span>
+          </span>
+        )}
+
         {/* Region / Facility Scope Pill */}
         <div className="hidden items-center gap-1.5 rounded-full border border-[var(--mr-border)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 dark:bg-[#112748] dark:text-slate-300 xl:flex">
           {user?.facility_id ? (

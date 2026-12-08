@@ -1,3 +1,4 @@
+import hashlib
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,7 +8,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 from app.database import get_db
 from app.models.models import User
-from app.services.security import require_roles
+from app.services.security import require_roles, require_write_roles
 from app.services.inventory_refresh import refresh_inventory_intelligence
 
 
@@ -17,6 +18,31 @@ router = APIRouter(
 )
 
 WAREHOUSE_RESERVE_PERCENT = 0.30
+MAX_BATCH_ID_LENGTH = 100
+
+
+def build_recipient_batch_id(
+    batch_id: str,
+    proposal_id: str,
+    max_length: int = MAX_BATCH_ID_LENGTH,
+) -> str:
+    """Build a unique recipient batch ID guaranteed to fit within VARCHAR(100)."""
+    candidate = f"{batch_id}-TR-{proposal_id}"
+    if len(candidate) <= max_length:
+        return candidate
+
+    digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()[:12]
+    suffix = f"-TR-{digest}"
+    prefix_budget = max(1, max_length - len(suffix))
+    return f"{batch_id[:prefix_budget]}{suffix}"
+
+
+def _for_update_clause(db: Session) -> str:
+    """Emit FOR UPDATE row locks on PostgreSQL while staying SQLite-compatible for tests."""
+    bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+    if bind is not None and bind.dialect.name == "sqlite":
+        return ""
+    return " FOR UPDATE"
 
 APPROVAL_ROLES = (
     "DISTRICT_ADMIN",
@@ -83,19 +109,21 @@ def approve_transfer(
     proposal_id: str,
     request: ApprovalRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(*APPROVAL_ROLES))
+    current_user: User = Depends(require_write_roles(*APPROVAL_ROLES))
 ):
 
     try:
 
+        lock_sql = _for_update_clause(db)
+
         # 1. Lock proposal to prevent duplicate approvals.
 
         proposal = db.execute(
-            text("""
+            text(f"""
                 SELECT *
                 FROM transfer_proposals
                 WHERE proposal_id = :proposal_id
-                FOR UPDATE
+                {lock_sql}
             """),
             {"proposal_id": proposal_id}
         ).mappings().first()
@@ -136,11 +164,11 @@ def approve_transfer(
         # 3. Lock donor facility.
 
         donor_facility = db.execute(
-            text("""
-                SELECT id, type
+            text(f"""
+                SELECT id, type, is_warehouse
                 FROM facilities
                 WHERE id = :facility_id
-                FOR UPDATE
+                {lock_sql}
             """),
             {"facility_id": donor_id}
         ).mappings().first()
@@ -154,13 +182,13 @@ def approve_transfer(
         # 4. Lock donor inventory batch.
 
         donor_batch = db.execute(
-            text("""
+            text(f"""
                 SELECT *
                 FROM inventory_batches
                 WHERE batch_id = :batch_id
                   AND facility_id = :donor_id
                   AND medicine_id = :medicine_id
-                FOR UPDATE
+                {lock_sql}
             """),
             {
                 "batch_id": batch_id,
@@ -175,7 +203,14 @@ def approve_transfer(
                 detail="Donor inventory batch not found."
             )
 
-        if donor_batch["expiry_date"] <= date.today():
+        today = date.today()
+        donor_expiry = donor_batch["expiry_date"]
+        if isinstance(donor_expiry, str):
+            donor_expiry = date.fromisoformat(donor_expiry[:10])
+
+        # Standardized boundary: batches expiring today are still active today;
+        # only batches strictly before today (expiry_date < today) are expired.
+        if donor_expiry < today:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot transfer an expired medicine batch."
@@ -189,7 +224,7 @@ def approve_transfer(
                 detail="Insufficient stock in the donor batch."
             )
 
-        # 5. Calculate donor stock.
+        # 5. Calculate donor stock (consistent non-expired boundary: expiry_date >= today).
 
         donor_total = db.execute(
             text("""
@@ -197,11 +232,12 @@ def approve_transfer(
                 FROM inventory_batches
                 WHERE facility_id = :donor_id
                   AND medicine_id = :medicine_id
-                  AND expiry_date > CURRENT_DATE
+                  AND expiry_date >= :today
             """),
             {
                 "donor_id": donor_id,
-                "medicine_id": medicine_id
+                "medicine_id": medicine_id,
+                "today": today,
             }
         ).scalar()
 
@@ -209,11 +245,9 @@ def approve_transfer(
 
         remaining_total = donor_total - quantity
 
-        facility_type = str(donor_facility["type"]).lower()
+        # 6. Protect warehouse safety reserve using canonical boolean flag.
 
-        # 6. Protect warehouse safety reserve.
-
-        if "warehouse" in facility_type:
+        if bool(donor_facility["is_warehouse"]):
 
             approved_outgoing = db.execute(
                 text("""
@@ -275,9 +309,9 @@ def approve_transfer(
                 detail="Inventory changed. Please refresh and try again."
             )
 
-        # 8. Generate unique recipient batch ID.
+        # 8. Generate length-safe unique recipient batch ID (VARCHAR(100)).
 
-        recipient_batch_id = f"{batch_id}-TR-{proposal_id}"
+        recipient_batch_id = build_recipient_batch_id(batch_id, proposal_id)
 
         existing_batch = db.execute(
             text("""
@@ -312,7 +346,7 @@ def approve_transfer(
                     :medicine_id,
                     :quantity,
                     :expiry_date,
-                    CURRENT_DATE
+                    :received_date
                 )
             """),
             {
@@ -320,7 +354,8 @@ def approve_transfer(
                 "recipient_id": recipient_id,
                 "medicine_id": medicine_id,
                 "quantity": quantity,
-                "expiry_date": donor_batch["expiry_date"]
+                "expiry_date": donor_expiry,
+                "received_date": today,
             }
         )
 
@@ -451,19 +486,21 @@ def reject_transfer(
     proposal_id: str,
     request: RejectionRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(*APPROVAL_ROLES))
+    current_user: User = Depends(require_write_roles(*APPROVAL_ROLES))
 ):
 
     try:
 
+        lock_sql = _for_update_clause(db)
+
         # 1. Lock proposal.
 
         proposal = db.execute(
-            text("""
+            text(f"""
                 SELECT *
                 FROM transfer_proposals
                 WHERE proposal_id = :proposal_id
-                FOR UPDATE
+                {lock_sql}
             """),
             {"proposal_id": proposal_id}
         ).mappings().first()

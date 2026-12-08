@@ -19,7 +19,7 @@ const CAPABILITY_PILLS = [
  * Shared split-screen authentication shell with animated SupplyChainNetwork hero,
  * dark/light theme switcher, mobile brand strip, and security indicators.
  */
-export default function AuthSplitLayout({ children }) {
+export default function AuthSplitLayout({ children, maxWidthClass = "max-w-md" }) {
   const { isDark, toggleTheme } = useTheme();
 
   return (
@@ -185,7 +185,7 @@ export default function AuthSplitLayout({ children }) {
         </div>
 
         {/* Center Card Content */}
-        <div className="mx-auto my-auto w-full max-w-md py-6">
+        <div className={`mx-auto my-auto w-full ${maxWidthClass} py-6`}>
           <div className="mb-5 lg:hidden">
             <SupplyChainNetwork compact />
           </div>
@@ -194,7 +194,7 @@ export default function AuthSplitLayout({ children }) {
         </div>
 
         {/* Bottom Security Indicators */}
-        <footer className="mx-auto flex w-full max-w-md flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-[var(--mr-border)] pt-4 text-xs text-slate-500 dark:text-slate-400">
+        <footer className={`mx-auto flex w-full ${maxWidthClass} flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-[var(--mr-border)] pt-4 text-xs text-slate-500 dark:text-slate-400`}>
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Lock size={13} className="text-blue-600 dark:text-cyan-400" />
             Secure JWT Authentication

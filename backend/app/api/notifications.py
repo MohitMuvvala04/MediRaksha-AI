@@ -3,11 +3,11 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import text, func
+from sqlalchemy import case, func, text
 
 from app.database import get_db
 from app.models.models import Notification
-from app.services.security import get_current_user, require_roles
+from app.services.security import get_current_user, require_roles, require_write_roles
 
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,7 @@ def sync_notification_category(
 @router.post("/generate")
 def generate_notifications(
     db: Session = Depends(get_db),
-    current_user=Depends(require_roles(*DISTRICT_ROLES))
+    current_user=Depends(require_write_roles(*DISTRICT_ROLES))
 ):
 
     try:
@@ -259,7 +259,6 @@ def generate_notifications(
 
                 COALESCE(
                     NULLIF(ei.recommendation, ''),
-                    NULLIF(ei.recommended_action, ''),
                     'REVIEW_BATCH'
                 ) AS recommended_action
 
@@ -497,38 +496,55 @@ def notification_summary(
     current_user=Depends(require_roles(*ALL_ROLES))
 ):
 
-    query = apply_notification_scope(
+    scoped_query = apply_notification_scope(
         db.query(Notification),
         current_user
     )
 
-    total = query.count()
+    is_unread = Notification.is_read.is_(False)
 
-    unread_query = query.filter(
-        Notification.is_read.is_(False)
-    )
-
-    unread = unread_query.count()
-
-    critical = unread_query.filter(
-        Notification.severity == "CRITICAL"
-    ).count()
-
-    warning = unread_query.filter(
-        Notification.severity == "WARNING"
-    ).count()
-
-    info = unread_query.filter(
-        Notification.severity == "INFO"
-    ).count()
+    row = scoped_query.with_entities(
+        func.count(Notification.id).label("total"),
+        func.coalesce(
+            func.sum(case((is_unread, 1), else_=0)),
+            0,
+        ).label("unread"),
+        func.coalesce(
+            func.sum(
+                case(
+                    ((is_unread & (Notification.severity == "CRITICAL")), 1),
+                    else_=0,
+                )
+            ),
+            0,
+        ).label("critical"),
+        func.coalesce(
+            func.sum(
+                case(
+                    ((is_unread & (Notification.severity == "WARNING")), 1),
+                    else_=0,
+                )
+            ),
+            0,
+        ).label("warning"),
+        func.coalesce(
+            func.sum(
+                case(
+                    ((is_unread & (Notification.severity == "INFO")), 1),
+                    else_=0,
+                )
+            ),
+            0,
+        ).label("info"),
+    ).one()
 
     return {
         "success": True,
-        "total_notifications": total,
-        "unread_notifications": unread,
-        "critical_unread": critical,
-        "warning_unread": warning,
-        "info_unread": info
+        "total_notifications": int(row.total or 0),
+        "unread_notifications": int(row.unread or 0),
+        "critical_unread": int(row.critical or 0),
+        "warning_unread": int(row.warning or 0),
+        "info_unread": int(row.info or 0),
     }
 
 
@@ -540,7 +556,7 @@ def notification_summary(
 def mark_notification_read(
     notification_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_roles(*ALL_ROLES))
+    current_user=Depends(require_write_roles(*ALL_ROLES))
 ):
 
     query = apply_notification_scope(
@@ -577,7 +593,7 @@ def mark_notification_read(
 @router.patch("/read-all")
 def mark_all_notifications_read(
     db: Session = Depends(get_db),
-    current_user=Depends(require_roles(*ALL_ROLES))
+    current_user=Depends(require_write_roles(*ALL_ROLES))
 ):
 
     query = apply_notification_scope(

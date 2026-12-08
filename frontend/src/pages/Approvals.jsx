@@ -16,7 +16,7 @@ import {
 
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { canApproveTransfers } from "../utils/roles";
+import { canApproveTransfers, isDemoUser } from "../utils/roles";
 import PageHeader from "../components/ui/PageHeader";
 import KpiCard from "../components/ui/KpiCard";
 import StatusBadge from "../components/ui/StatusBadge";
@@ -86,6 +86,7 @@ export default function Approvals() {
   const [submitting, setSubmitting] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
 
+  const demoMode = isDemoUser(user);
   const userCanApprove = canApproveTransfers(user);
 
   const loadPendingApprovals = useCallback(async () => {
@@ -522,16 +523,27 @@ export default function Approvals() {
         }
       />
 
-      {/* RBAC Read-only Notice for Facility Pharmacists */}
+      {/* RBAC / Demo Mode Read-only Notice */}
       {!userCanApprove && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 dark:border-amber-400/25 dark:bg-amber-500/10">
           <ShieldAlert size={18} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" />
           <div className="text-xs leading-relaxed text-amber-900 dark:text-amber-100">
-            <span className="font-bold">View-Only Role Permissions:</span>{" "}
-            Your account can inspect pending proposals involving your assigned
-            facility, while final approval or rejection requires{" "}
-            <strong>District Administrator</strong> or{" "}
-            <strong>District Pharmacist</strong> authorization.
+            {demoMode ? (
+              <>
+                <span className="font-bold">Demo Mode (Read-Only):</span>{" "}
+                Transfer approval and rejection actions are disabled in the
+                recruiter demonstration environment to preserve simulated
+                inventory data.
+              </>
+            ) : (
+              <>
+                <span className="font-bold">View-Only Role Permissions:</span>{" "}
+                Your account can inspect pending proposals involving your
+                assigned facility, while final approval or rejection requires{" "}
+                <strong>District Administrator</strong> or{" "}
+                <strong>District Pharmacist</strong> authorization.
+              </>
+            )}
           </div>
         </div>
       )}

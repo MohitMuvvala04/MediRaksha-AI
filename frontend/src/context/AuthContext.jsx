@@ -66,9 +66,24 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const demoLogin = async (role) => {
+    setLoading(true);
+
+    try {
+      const response = await api.post("/api/auth/demo-login", { role });
+
+      localStorage.setItem("access_token", response.data.access_token);
+      setUser(response.data.user);
+
+      return response.data.user;
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <AuthContext.Provider
-      value={{ user, setUser, loading, login, logout }}
+      value={{ user, setUser, loading, login, demoLogin, logout }}
     >
       {children}
     </AuthContext.Provider>
